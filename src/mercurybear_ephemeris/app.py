@@ -1,6 +1,7 @@
 """HTTP API (JSON). Numbers only: positions, cusps, times and event instants."""
 from __future__ import annotations
 
+import time as _time_mod
 from datetime import datetime, timezone
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -10,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
-from . import __version__, core
+from . import __version__, core, experimental
 
 SOURCE_URL = "https://github.com/donyue77/mercurybear-ephemeris"
 
@@ -145,19 +146,75 @@ class PositionsIn(BaseModel):
     jd_ut: list[float] = Field(..., max_length=20000)
     bodies: list[str]
     equatorial: bool = False
+    derivatives: Literal[1, 2] = Field(1, description="experimental: 2 adds speed and acceleration estimates with quality flags "
+                                                      "(see GET /v1/capabilities); 1 = unchanged response")
+    derivative_step: float | None = Field(None, ge=experimental.STEP_RANGE[0], le=experimental.STEP_RANGE[1],
+                                          description="days; central-difference step for derivatives=2 (default 0.01)")
 
 
 @app.post("/v1/positions")
 def positions(b: PositionsIn):
-    """Positions of several bodies at many instants: [lon, lat, dist, speed_lon, speed_lat, speed_dist] per instant."""
+    """Positions of several bodies at many instants: [lon, lat, dist, speed_lon, speed_lat, speed_dist] per instant.
+
+    With `derivatives: 2` (experimental) the response also has `derivatives`: per body [speed, speed_difference,
+    acceleration, quality] per instant; central differences are labelled as estimates."""
     fl = core.FLAGS | (swe.FLG_EQUATORIAL if b.equatorial else 0)
+    if b.derivatives == 2 and len(b.jd_ut) * len(dict.fromkeys(b.bodies)) > experimental.MAX_DERIV_POINTS:
+        raise core.CalcError(f"derivatives=2 allows at most {experimental.MAX_DERIV_POINTS} instants x bodies")
     out, errors = {}, {}
+    deriv = {}
     for name in dict.fromkeys(b.bodies):
         try:
             out[name] = [list(core.calc(t, name, fl)) for t in b.jd_ut]
+            if b.derivatives == 2:
+                deriv[name] = experimental.derivatives(b.jd_ut, name, fl, b.derivative_step or experimental.DEFAULT_STEP)
         except swe.Error as e:
             errors[name] = str(e)
-    return {"ephemeris": core.EPHEMERIS, "positions": out, "errors": errors}
+            out.pop(name, None)
+    res = {"ephemeris": core.EPHEMERIS, "positions": out, "errors": errors}
+    if b.derivatives == 2:
+        res["derivatives"] = {"version": experimental.POS_DERIV_VERSION, "methods": experimental.DERIVATIVE_METHODS,
+                              "coordinate": "right ascension" if b.equatorial else "ecliptic longitude", "bodies": deriv}
+    return res
+
+
+# ------------------------------------------------------------------ experimental: capabilities and bracketed roots
+@app.get("/v1/capabilities")
+def capabilities():
+    """Experimental features this build offers (not part of /v1/health, whose fields are unchanged)."""
+    return experimental.capabilities(__version__)
+
+
+class RootJob(BaseModel):
+    id: str | int | None = None
+    kind: Literal["longitude", "separation", "speed", "relative_speed"]
+    a: str
+    b: str | None = Field(None, description="second body (separation, relative_speed)")
+    lon: float | None = Field(None, description="fixed ecliptic longitude (kind=longitude)")
+    angle: float = Field(0.0, description="target: lon_a - X = angle (mod 360); X = lon (longitude) or lon_b (separation)")
+    t0: float = Field(..., description="bracket start, JD UT")
+    t1: float = Field(..., description="bracket end, JD UT")
+    tol: float = Field(1e-7, ge=experimental.TOL_RANGE[0], le=experimental.TOL_RANGE[1], description="bracket width, days")
+    max_iter: int = Field(100, ge=1, le=experimental.MAX_ITER)
+    speed_source: Literal["library", "central_difference"] = "library"
+
+
+class RootsIn(BaseModel):
+    jobs: list[RootJob] = Field(..., max_length=experimental.MAX_JOBS)
+    deadline_ms: int = Field(experimental.DEFAULT_DEADLINE_MS, ge=1, le=experimental.MAX_DEADLINE_MS)
+
+
+@app.post("/v1/roots")
+def roots(b: RootsIn):
+    """Experimental bracketed root finding; every job is solved only inside its own bracket and fails on its own."""
+    t_start = _time_mod.monotonic()
+    deadline = t_start + b.deadline_ms / 1000
+    results = [experimental.solve_job(j, core.FLAGS, deadline) for j in b.jobs]
+    late = any(r["error"] == "deadline_exceeded" for r in results)
+    return {"version": experimental.ROOTS_VERSION, "ephemeris": core.EPHEMERIS,
+            "status": "deadline_exceeded" if late else "complete",
+            "elapsed_ms": round((_time_mod.monotonic() - t_start) * 1000, 3),
+            "evaluations": sum(r["evaluations"] for r in results), "results": results}
 
 
 # ------------------------------------------------------------------ events
