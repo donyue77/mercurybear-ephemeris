@@ -24,6 +24,9 @@ actually loaded by the service):
    attributes every anomaly to its distance from the nearest boundary.
 4. A boundary-aware reference speed (one-sided differences that never straddle a
    boundary) and a comparison with the Moshier (analytical, continuous) node.
+5. Per-thread library state: the data path set in the main thread does not reach
+   worker threads (they rely on the SE_EPHE_PATH environment variable or fall back
+   to Moshier), and the first node evaluation in a fresh thread differs slightly.
 
 Usage:
     SE_EPHE_PATH=./ephe python scripts/true_node_probe.py [--out probe.json] [--quick]
@@ -37,7 +40,9 @@ import math
 import os
 import platform
 import statistics
+import subprocess
 import sys
+import threading
 import time
 
 import swisseph as swe
@@ -207,6 +212,37 @@ def moshier(start: float, end: float, step: float) -> dict:
                                             "mean": statistics.fmean(d)}}
 
 
+_THREAD_CHILD = r"""
+import json, os, sys, threading, swisseph as swe
+path = sys.argv[1]
+swe.set_ephe_path(path)                      # as the service does: once, in the main thread, at import
+F = swe.FLG_SWIEPH | swe.FLG_SPEED
+out = {}
+def run(key):
+    xx, ret = swe.calc_ut(2417201.7, swe.TRUE_NODE, F)
+    xx2, _ = swe.calc_ut(2417201.7, swe.TRUE_NODE, F)
+    out[key] = {"lon_first": xx[0], "speed_first": xx[3], "lon_second": xx2[0], "retflag": ret,
+                "moseph_fallback": bool(ret & swe.FLG_MOSEPH), "file": swe.get_current_file_data(1)[0]}
+run("main_thread")
+t = threading.Thread(target=run, args=("worker_thread",)); t.start(); t.join()
+print(json.dumps(out))
+"""
+
+
+def thread_state() -> dict:
+    """The library keeps its state per thread. The service sets the data path once in the main thread, while
+    the web framework runs requests in worker threads. Measured in child processes: (a) with SE_EPHE_PATH set
+    in the environment, (b) without it (path only given to set_ephe_path, e.g. the ./ephe default)."""
+    res = {}
+    for label, env in (("env_var_set", dict(os.environ, SE_EPHE_PATH=PATH)),
+                       ("env_var_unset", {k: v for k, v in os.environ.items() if k != "SE_EPHE_PATH"} | {"HOME": "/nonexistent"})):
+        r = subprocess.run([sys.executable, "-c", _THREAD_CHILD, PATH], env=env, capture_output=True, text=True, check=True)
+        res[label] = json.loads(r.stdout)
+    a = res["env_var_set"]
+    res["first_node_call_difference_deg"] = a["worker_thread"]["lon_first"] - a["main_thread"]["lon_first"]
+    return res
+
+
 def aliasing(dseg: float, grid: float = 0.05) -> dict:
     """Why a 0.05-day grid sees the boundary effect in clusters about 303 days apart."""
     best = []
@@ -225,8 +261,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="true_node_probe.json")
     ap.add_argument("--quick", action="store_true", help="scan 1990-2010 only")
+    ap.add_argument("--threads-only", action="store_true", help="only the per-thread state check")
     args = ap.parse_args()
     t0 = time.time()
+    if args.threads_only:
+        with open(args.out, "w") as f:
+            json.dump({"environment": environment(), "thread_state": thread_state()}, f, indent=1)
+        print("written", args.out)
+        return
     out = {"environment": environment()}
     print("environment", json.dumps(out["environment"])[:400], flush=True)
     b = boundaries()
@@ -241,6 +283,7 @@ def main() -> None:
           "max error elsewhere", g["max_abs_error_elsewhere"], "not swieph", g["points_not_swieph"], flush=True)
     out["aliasing"] = aliasing(b["segment_days"])
     out["moshier"] = moshier(s, e, 1.0)
+    out["thread_state"] = thread_state()
     out["boundary_steps"] = [{"n": r[0], "jd_ut": r[1], "jump_deg": r[2]} for r in rows]
     out["seconds"] = round(time.time() - t0, 1)
     with open(args.out, "w") as f:
