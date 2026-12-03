@@ -32,6 +32,14 @@ curl -s localhost:8100/v1/chart -H 'content-type: application/json' \
   -d '{"utc":"1991-04-05T11:30:00Z","lat":25.033,"lon":121.565,"house_systems":["P","W"]}'
 ```
 
+### Experimental (this branch only, opt-in)
+
+`POST /v1/positions` with `derivatives: 2` (speed and acceleration estimates with
+quality flags), `POST /v1/roots` (bracketed root finding) and `GET /v1/capabilities`.
+Requests that do not use them get unchanged responses. Contract:
+[`docs/EXPERIMENTAL_API.md`](docs/EXPERIMENTAL_API.md). `scripts/true_node_probe.py`
+measures the true-node steps at lunar data-segment boundaries.
+
 ## Running
 
 ```bash
