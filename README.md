@@ -35,8 +35,12 @@ curl -s localhost:8100/v1/chart -H 'content-type: application/json' \
 ### Experimental (this branch only, opt-in)
 
 `POST /v1/positions` with `derivatives: 2` (speed and acceleration estimates with
-quality flags), `POST /v1/roots` (bracketed root finding) and `GET /v1/capabilities`.
-Requests that do not use them get unchanged responses. Contract:
+quality flags), `POST /v1/roots` (bracketed root finding), `ephemeris_source`
+(strict source requests and a report of the source actually used),
+`GET /v1/ephemeris` (data files, verification, ranges, the serving thread's probe),
+`POST /v1/lunar_segments` (lunar data-file segment boundaries and true-node steps)
+and `GET /v1/capabilities`. Requests that do not use them get unchanged responses,
+except that a silent fallback to another source is now reported. Contract:
 [`docs/EXPERIMENTAL_API.md`](docs/EXPERIMENTAL_API.md). `scripts/true_node_probe.py`
 measures the true-node steps at lunar data-segment boundaries.
 
@@ -50,8 +54,13 @@ SE_EPHE_PATH=./ephe mercurybear-ephemeris    # listens on 127.0.0.1:8100 (CALC_H
 
 The data files (`sepl_18.se1`, `semo_18.se1`, `seas_18.se1` for 1800–2400, and
 `sefstars.txt`) are downloaded from the Astrodienst repository at build time and
-are not stored here. Without them the service falls back to the Moshier analytical
-ephemeris and reports `"ephemeris": "moshier"`.
+are not stored here. The fetch tool takes them from a fixed upstream commit and
+checks size, SHA-256 and git blob id against a trusted set
+(`src/mercurybear_ephemeris/ephemeris_files.json`; `--list`, `--set`); provenance
+and change log: [`docs/EPHEMERIS_FILES.md`](docs/EPHEMERIS_FILES.md). Without the
+files the service falls back to the Moshier analytical ephemeris, reports
+`"ephemeris": "moshier"` and a degraded health status, and refuses requests that
+ask for `ephemeris_source: swiss_files`.
 
 ## Tests
 
@@ -60,6 +69,12 @@ pip install -e ".[test]" && mercurybear-ephemeris-fetch ephe
 SE_EPHE_PATH=$PWD/ephe pytest -q
 python scripts/content_check.py
 ```
+
+CI (`.github/workflows/ci.yml`) runs these with the default trusted file set, and
+two more jobs: `candidate-files` (fetches the candidate set with its own pinned
+checksums and compares positions with `scripts/ephe_compare.py`; evidence only)
+and `upstream-drift` (informational: which trusted set the files on upstream
+`master` match, `scripts/upstream_check.py`).
 
 `tests/reference.json` holds reference values for 20 instants and places
 (southern hemisphere, polar latitude, before 1900, after 2050, historical
