@@ -36,15 +36,23 @@ def solve(*jobs, **kw):
 
 # ------------------------------------------------------------------ compatibility
 def test_health_fields_unchanged():
-    assert set(c.get("/v1/health").json()) == {"status", "version", "swisseph", "ephemeris"}
+    """Healthy: exactly the fields of 0.1.0. Degraded (e.g. no data files): the same fields plus `problems`."""
+    r = c.get("/v1/health").json()
+    assert set(r) - {"problems"} == {"status", "version", "swisseph", "ephemeris"}
+    assert ("problems" in r) == (r["status"] != "ok")
 
 
 def test_positions_default_response_unchanged():
+    """With verified data files the 0.1.0 response is unchanged; otherwise only an ephemeris_source report is added."""
     req = {"jd_ut": [2451545.0, 2451546.25], "bodies": ["sun", "moon", "true_node"]}
     old = {"ephemeris": core.EPHEMERIS, "errors": {},
            "positions": {n: [list(core.calc(t, n)) for t in req["jd_ut"]] for n in req["bodies"]}}
     r = c.post("/v1/positions", json=req)
-    assert r.json() == old and list(r.json()) == ["ephemeris", "positions", "errors"]
+    j = r.json()
+    if core.FILE_CHECK["verified"]:
+        assert j == old and list(j) == ["ephemeris", "positions", "errors"]
+    else:
+        assert list(j) == ["ephemeris", "positions", "errors", "ephemeris_source"] and {k: j[k] for k in old} == old
     assert c.post("/v1/positions", json=req | {"derivatives": 1}).content == r.content
 
 

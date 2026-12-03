@@ -28,3 +28,6 @@ Source = "https://github.com/donyue77/mercurybear-ephemeris"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+mercurybear_ephemeris = ["ephemeris_files.json"]

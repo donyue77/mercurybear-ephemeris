@@ -324,7 +324,9 @@ def capabilities(version: str) -> dict:
     return {
         "service_version": version,
         "experimental": True,
-        "compatibility": "requests that do not use the features below get the same responses as before",
+        "compatibility": "requests that do not use the features below get the same responses as before; only when a "
+                         "value fell back to another ephemeris source, or the data files are not a verified set, is an "
+                         "ephemeris_source report added (no existing field changes)",
         "features": {
             POS_DERIV_VERSION: {"endpoint": "POST /v1/positions", "parameter": "derivatives: 2",
                                 "default_step_days": DEFAULT_STEP, "step_range_days": list(STEP_RANGE),
@@ -334,5 +336,15 @@ def capabilities(version: str) -> dict:
                             "default_deadline_ms": DEFAULT_DEADLINE_MS, "max_deadline_ms": MAX_DEADLINE_MS,
                             "tolerance_range_days": list(TOL_RANGE), "unwrap_sample_days": UNWRAP_STEP,
                             "speed_sources": ["library", "central_difference"], "central_difference_step_days": DIFF_STEP},
+            core.SOURCE_REPORT_VERSION: {
+                "endpoints": ["POST /v1/positions", "POST /v1/chart", "POST /v1/events", "POST /v1/search",
+                              "POST /v1/roots", "POST /v1/lunar_segments"],
+                "parameter": "ephemeris_source", "values": sorted(core.SOURCES), "report": "response field ephemeris_source",
+                "errors": {"source_out_of_range": 422, "source_unavailable": 503, "source_unverified": 503,
+                           "source_fallback": 503},
+                "detail": "GET /v1/ephemeris"},
+            "lunar_segments_v1": {"endpoint": "POST /v1/lunar_segments",
+                                  "purpose": "segment boundaries of the lunar data file and the true-node steps they cause",
+                                  "max_span_days": 3660.0, "requires": "ephemeris_source swiss_files (implied)"},
         },
     }

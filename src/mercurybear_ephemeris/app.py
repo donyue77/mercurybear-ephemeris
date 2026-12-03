@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
-from . import __version__, core, experimental
+from . import __version__, core, experimental, segments
 
 SOURCE_URL = "https://github.com/donyue77/mercurybear-ephemeris"
 
@@ -31,6 +31,36 @@ async def calc_error(_request: Request, exc: core.CalcError):
     return JSONResponse(status_code=422, content={"detail": str(exc)})
 
 
+@app.exception_handler(core.SourceError)
+async def source_error(_request: Request, exc: core.SourceError):
+    """A request that asked for an ephemeris source got an explicit error instead of values from another source."""
+    return JSONResponse(status_code=exc.http, content={"detail": exc.detail, "error": exc.code,
+                                                       "ephemeris_source": getattr(exc, "report", None)})
+
+
+SourceName = Literal["swiss_files", "moshier"]
+SOURCE_DESCRIPTION = ("ephemeris source the values must come from (strict): swiss_files = the verified data files, "
+                      "moshier = the analytical ephemeris (explicit research option). Omitted = behaviour of version "
+                      "0.1.0. See GET /v1/ephemeris.")
+
+
+def _label() -> str:
+    """The 0.1.0 field `ephemeris`: the configured default for requests without ephemeris_source, otherwise the
+    source the request asked for (and got: a strict request never returns values from another source)."""
+    c = core.current()
+    if c is not None and c.strict:
+        return "swiss" if c.requested == "swiss_files" else "moshier"
+    return core.EPHEMERIS
+
+
+def _with_source(res: dict, ctx: core.SourceContext) -> dict:
+    """Add the ephemeris_source report to strict requests, and to any request whose values did not all come from the
+    verified data files (so a fallback is never silent). A healthy request without the parameter is unchanged."""
+    if ctx.strict or not ctx.nominal():
+        res["ephemeris_source"] = ctx.report()
+    return res
+
+
 def _jd(jd_ut: float | None, utc: str | None) -> float:
     if jd_ut is not None:
         return jd_ut
@@ -44,7 +74,22 @@ def _jd(jd_ut: float | None, utc: str | None) -> float:
 # ------------------------------------------------------------------ meta
 @app.get("/v1/health")
 def health():
-    return {"status": "ok", "version": __version__, "swisseph": swe.version, "ephemeris": core.EPHEMERIS}
+    """Runs a probe computation in the worker thread that serves the request, so it reports what the service can
+    actually compute with, not only its start-up configuration. Healthy: the same four fields as version 0.1.0.
+    Otherwise status "degraded", `ephemeris` = the source the probe actually got, and `problems`."""
+    h = core.health_state()
+    out = {"status": "ok" if h["ok"] else "degraded", "version": __version__, "swisseph": swe.version,
+           "ephemeris": h["ephemeris"]}
+    if h["problems"]:
+        out["problems"] = h["problems"]
+    return out
+
+
+@app.get("/v1/ephemeris")
+def ephemeris():
+    """Ephemeris source report: library version, data files (size, SHA-256, trusted set, upstream tag and commit),
+    ranges of the opened files, this worker thread's probe, available sources, limitations and fallback policy."""
+    return core.ephemeris_report()
 
 
 @app.get("/source")
@@ -99,12 +144,13 @@ class ChartIn(BaseModel):
     house_systems: list[str] = ["P"]
     fallback: str | None = Field("O", description="house system used when a requested one fails (polar latitudes); null = no fallback")
     fixed_stars: list[str] = []
+    ephemeris_source: SourceName | None = Field(None, description=SOURCE_DESCRIPTION)
 
 
 def _body_out(jd: float, name: str) -> dict:
     try:
         xx = core.calc(jd, name)
-        eq = core.calc(jd, name, core.FLAGS | swe.FLG_EQUATORIAL)
+        eq = core.calc(jd, name, core.flags(swe.FLG_EQUATORIAL))
     except swe.Error as e:
         return {"error": str(e)}
     return {"lon": xx[0], "lat": xx[1], "dist": xx[2], "speed_lon": xx[3], "speed_lat": xx[4], "speed_dist": xx[5],
@@ -113,6 +159,11 @@ def _body_out(jd: float, name: str) -> dict:
 
 @app.post("/v1/chart")
 def chart(b: ChartIn):
+    with core.source_context(b.ephemeris_source) as ctx:
+        return _with_source(_chart(b), ctx)
+
+
+def _chart(b: ChartIn) -> dict:
     jd = _jd(b.jd_ut, b.utc)
     bodies = {name: _body_out(jd, name) for name in dict.fromkeys(b.bodies)}
     houses, warnings, angles = {}, [], None
@@ -130,7 +181,7 @@ def chart(b: ChartIn):
     if angles is None:
         warnings.append("no house system could be computed; angles unavailable")
     obl = core.obliquity(jd)
-    out = {"jd_ut": jd, "delta_t_sec": core.deltat(jd) * 86400, "ephemeris": core.EPHEMERIS,
+    out = {"jd_ut": jd, "delta_t_sec": core.deltat(jd) * 86400, "ephemeris": _label(),
            "obliquity": obl["true"], "mean_obliquity": obl["mean"], "bodies": bodies, "houses": houses, "warnings": warnings,
            **(angles or {})}
     sun = bodies.get("sun") or _body_out(jd, "sun")
@@ -150,6 +201,7 @@ class PositionsIn(BaseModel):
                                                       "(see GET /v1/capabilities); 1 = unchanged response")
     derivative_step: float | None = Field(None, ge=experimental.STEP_RANGE[0], le=experimental.STEP_RANGE[1],
                                           description="days; central-difference step for derivatives=2 (default 0.01)")
+    ephemeris_source: SourceName | None = Field(None, description=SOURCE_DESCRIPTION)
 
 
 @app.post("/v1/positions")
@@ -158,7 +210,12 @@ def positions(b: PositionsIn):
 
     With `derivatives: 2` (experimental) the response also has `derivatives`: per body [speed, speed_difference,
     acceleration, quality] per instant; central differences are labelled as estimates."""
-    fl = core.FLAGS | (swe.FLG_EQUATORIAL if b.equatorial else 0)
+    with core.source_context(b.ephemeris_source) as ctx:
+        return _with_source(_positions(b), ctx)
+
+
+def _positions(b: PositionsIn) -> dict:
+    fl = core.flags(swe.FLG_EQUATORIAL if b.equatorial else 0)
     if b.derivatives == 2 and len(b.jd_ut) * len(dict.fromkeys(b.bodies)) > experimental.MAX_DERIV_POINTS:
         raise core.CalcError(f"derivatives=2 allows at most {experimental.MAX_DERIV_POINTS} instants x bodies")
     out, errors = {}, {}
@@ -171,7 +228,7 @@ def positions(b: PositionsIn):
         except swe.Error as e:
             errors[name] = str(e)
             out.pop(name, None)
-    res = {"ephemeris": core.EPHEMERIS, "positions": out, "errors": errors}
+    res = {"ephemeris": _label(), "positions": out, "errors": errors}
     if b.derivatives == 2:
         res["derivatives"] = {"version": experimental.POS_DERIV_VERSION, "methods": experimental.DERIVATIVE_METHODS,
                               "coordinate": "right ascension" if b.equatorial else "ecliptic longitude", "bodies": deriv}
@@ -202,19 +259,36 @@ class RootJob(BaseModel):
 class RootsIn(BaseModel):
     jobs: list[RootJob] = Field(..., max_length=experimental.MAX_JOBS)
     deadline_ms: int = Field(experimental.DEFAULT_DEADLINE_MS, ge=1, le=experimental.MAX_DEADLINE_MS)
+    ephemeris_source: SourceName | None = Field(None, description=SOURCE_DESCRIPTION)
 
 
 @app.post("/v1/roots")
 def roots(b: RootsIn):
-    """Experimental bracketed root finding; every job is solved only inside its own bracket and fails on its own."""
-    t_start = _time_mod.monotonic()
-    deadline = t_start + b.deadline_ms / 1000
-    results = [experimental.solve_job(j, core.FLAGS, deadline) for j in b.jobs]
-    late = any(r["error"] == "deadline_exceeded" for r in results)
-    return {"version": experimental.ROOTS_VERSION, "ephemeris": core.EPHEMERIS,
-            "status": "deadline_exceeded" if late else "complete",
-            "elapsed_ms": round((_time_mod.monotonic() - t_start) * 1000, 3),
-            "evaluations": sum(r["evaluations"] for r in results), "results": results}
+    """Experimental bracketed root finding; every job is solved only inside its own bracket and fails on its own.
+    With ephemeris_source a value from another source fails the whole request (no partial results)."""
+    with core.source_context(b.ephemeris_source) as ctx:
+        t_start = _time_mod.monotonic()
+        deadline = t_start + b.deadline_ms / 1000
+        results = [experimental.solve_job(j, core.flags(), deadline) for j in b.jobs]
+        late = any(r["error"] == "deadline_exceeded" for r in results)
+        return _with_source({"version": experimental.ROOTS_VERSION, "ephemeris": _label(),
+                             "status": "deadline_exceeded" if late else "complete",
+                             "elapsed_ms": round((_time_mod.monotonic() - t_start) * 1000, 3),
+                             "evaluations": sum(r["evaluations"] for r in results), "results": results}, ctx)
+
+
+class LunarSegmentsIn(BaseModel):
+    start_jd: float = Field(..., description="JD UT")
+    end_jd: float = Field(..., description="JD UT; at most 3660 days after start_jd")
+    measure: bool = Field(True, description="also measure the true-node step at every boundary")
+
+
+@app.post("/v1/lunar_segments")
+def lunar_segments(b: LunarSegmentsIn):
+    """Experimental: segment boundaries of the lunar data file in [start_jd, end_jd] and the true-node steps they cause
+    (numbers only; values are never smoothed). Always computed from the verified data files (strict swiss_files)."""
+    with core.source_context("swiss_files") as ctx:
+        return _with_source(segments.lunar_segments(b.start_jd, b.end_jd, b.measure), ctx)
 
 
 # ------------------------------------------------------------------ events
@@ -237,7 +311,8 @@ class EventsIn(Range):
     angles: list[int] = list(core.ANGLES)
     sun_crossings: list[float] = Field([], description="ecliptic longitudes; first instant after start when the Sun reaches each")
     eclipse_before: float | None = Field(None, description="JD: also return the last solar and lunar eclipse before this instant")
-    eclipse_before_moshier: bool = False
+    eclipse_before_moshier: bool = False        # explicit choice; reported under ephemeris_source.explicit
+    ephemeris_source: SourceName | None = Field(None, description=SOURCE_DESCRIPTION)
 
     @model_validator(mode="after")
     def _angles(self):
@@ -248,6 +323,11 @@ class EventsIn(Range):
 
 @app.post("/v1/events")
 def events(b: EventsIn):
+    with core.source_context(b.ephemeris_source) as ctx:
+        return _with_source(_events(b), ctx)
+
+
+def _events(b: EventsIn) -> dict:
     needs_range = b.lunations or b.eclipses or b.ingresses or b.stations or b.aspects_exact or b.sun_crossings
     out: dict = {}
     if needs_range:
@@ -298,6 +378,7 @@ class SyzygyJob(BaseModel):
 class SearchIn(BaseModel):
     jobs: list[SearchJob] = Field([], max_length=5000)
     syzygy: list[SyzygyJob] = Field([], max_length=1000)
+    ephemeris_source: SourceName | None = Field(None, description=SOURCE_DESCRIPTION)
 
 
 @app.post("/v1/search")
@@ -307,6 +388,11 @@ def search(b: SearchIn):
     separation: f(t) = diff180(lon_a(t) - X - offset), X = lon_b(t) or a fixed `lon`.
     speed:      f(t) = longitude speed of a.
     """
+    with core.source_context(b.ephemeris_source) as ctx:
+        return _with_source(_search(b), ctx)
+
+
+def _search(b: SearchIn) -> dict:
     out = []
     for j in b.jobs:
         f = core.separation_fn(j.fn.a, j.fn.b, j.fn.lon, j.fn.offset) if j.fn.type == "separation" else core.speed_fn(j.fn.a)

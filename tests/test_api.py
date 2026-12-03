@@ -1,7 +1,10 @@
 import json
+import os
+import threading
 from pathlib import Path
 
 import pytest
+import swisseph as swe
 from fastapi.testclient import TestClient
 
 from mercurybear_ephemeris import core
@@ -12,14 +15,47 @@ REF = json.loads((Path(__file__).parent / "reference.json").read_text())["cases"
 needs_files = pytest.mark.skipif(core.EPHEMERIS != "swiss", reason="reference values use the Swiss Ephemeris data files")
 
 
+def raw_bodies(case: dict, steady: bool) -> dict:
+    """The reference request's bodies computed directly with the library in a new thread, in the service's order.
+
+    steady=False: the thread relies on SE_EPHE_PATH and never calls set_ephe_path, as worker threads of version 0.1.0
+    did. With library 2.10.03 its tidal acceleration is unset until the first data file opens, so the first computation
+    of the thread uses a slightly different Delta T (pre-1955 instants only). tests/reference.json was captured that
+    way (TestClient runs every request in a new thread). steady=True: set_ephe_path first, as every thread now does."""
+    out = {}
+
+    def run():
+        if steady:
+            swe.set_ephe_path(core.EPHE_PATH)
+        jd = case["request"]["jd_ut"]
+        for n in case["request"]["bodies"]:
+            xx, _ = swe.calc_ut(jd, core.BODIES[n], swe.FLG_SWIEPH | swe.FLG_SPEED)
+            swe.calc_ut(jd, core.BODIES[n], swe.FLG_SWIEPH | swe.FLG_SPEED | swe.FLG_EQUATORIAL)
+            out[n] = (xx[0], xx[1], xx[3])
+    t = threading.Thread(target=run)
+    t.start()
+    t.join()
+    return out
+
+
 @needs_files
 @pytest.mark.parametrize("case", REF, ids=[x["case"] for x in REF])
 def test_reference_positions_and_cusps(case):
+    """Every value equals tests/reference.json, except where the old value came from the first computation of a fresh
+    worker thread (see raw_bodies): there the old value must be reproduced exactly by that first-call computation and
+    the service must give the steady value. Any other difference fails (unexplained differences: 0)."""
     r = c.post("/v1/chart", json=case["request"]).json()
     exp = case["expect"]
+    first_call = steady = None
     for name, (lon, lat, speed) in exp["bodies"].items():
         b = r["bodies"][name]
-        assert abs(b["lon"] - lon) <= 1e-9 and abs(b["lat"] - lat) <= 1e-9 and abs(b["speed_lon"] - speed) <= 1e-9, name
+        if abs(b["lon"] - lon) <= 1e-9 and abs(b["lat"] - lat) <= 1e-9 and abs(b["speed_lon"] - speed) <= 1e-9:
+            continue
+        assert os.environ.get("SE_EPHE_PATH") and core.revjul(case["request"]["jd_ut"])[0] < 1955, name
+        first_call = first_call or raw_bodies(case, steady=False)
+        steady = steady or raw_bodies(case, steady=True)
+        assert max(abs(a - e) for a, e in zip(first_call[name], (lon, lat, speed))) <= 1e-12, name
+        assert max(abs(a - e) for a, e in zip(steady[name], (b["lon"], b["lat"], b["speed_lon"]))) <= 1e-12, name
     h = r["houses"][case["request"]["house_systems"][0]]
     assert h["used"] == exp["used"]
     assert all(abs(a - b) <= 1e-9 for a, b in zip(h["cusps"], exp["cusps"]))
