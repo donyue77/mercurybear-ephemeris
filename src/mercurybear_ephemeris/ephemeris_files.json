@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "description": "Trusted Swiss Ephemeris data file sets. Files are fetched from the Astrodienst repository at a fixed commit and checked against size, SHA-256 and the git blob id recorded here. New upstream files are added as a new set only after their provenance is traced to an upstream commit and release tag (see docs/EPHEMERIS_FILES.md); a set is never edited in place.",
+  "upstream": {
+    "repository": "https://github.com/aloistr/swisseph",
+    "raw_url": "https://raw.githubusercontent.com/aloistr/swisseph/{commit}/ephe/{name}"
+  },
+  "required": ["sepl_18.se1", "semo_18.se1", "seas_18.se1"],
+  "optional": ["sefstars.txt"],
+  "default_set": "sweph-v2.10.3bfinal",
+  "sets": {
+    "sweph-v2.10.3bfinal": {
+      "status": "default",
+      "upstream_tag": "v2.10.3bfinal",
+      "upstream_commit": "f4dcd18e8005dde95fd8a8d2312ed12f9accd1b0",
+      "identical_at_commits": ["43c9fe54fc1255a6a83dcb5f4364218ab4034e39"],
+      "library_release": "2.10.03",
+      "jpl_de": 441,
+      "range_jd": [2378496.5, 2597651.3591467496],
+      "range_utc": ["1800-01-01T00:00Z", "2400-01-10T20:37Z"],
+      "retrieved": "2026-12-03",
+      "note": "Files in use since 2026-10-18 (first release of this service); planetary, lunar and asteroid files created 2026-05-26 from DE441.",
+      "files": {
+        "sepl_18.se1": {"size": 484061, "sha256": "ca1393ceab3a44fbc895887cf789c68819ae6a1cbc9b22225872dbe4ccd99a66",
+                        "git_blob": "786702cd04506371ee6223af1ebac02d54c848b8", "since_commit": "cae9ecd4b201544d85e411aced17660932514d43",
+                        "since": "2026-05-29", "created": "2026/05/26"},
+        "semo_18.se1": {"size": 1304771, "sha256": "1ca07bd67c24374d77226180c20a4f9996cba013697894810518e7eb582ca4f7",
+                        "git_blob": "5427d9f885fd6cb9489584ade37e52c6abb4d407", "since_commit": "cae9ecd4b201544d85e411aced17660932514d43",
+                        "since": "2026-05-29", "created": "2026/05/26"},
+        "seas_18.se1": {"size": 223004, "sha256": "a2cd8fc33807c78ca9a700c91c2e042258b12fc4796519e00781440b5ad8b2e2",
+                        "git_blob": "8f900cab7e557e4c41f758a6bf3a3c3967e7e3db", "since_commit": "cae9ecd4b201544d85e411aced17660932514d43",
+                        "since": "2026-05-29", "created": "2026/05/26"},
+        "sefstars.txt": {"size": 136618, "sha256": "18b0dcafbe5b7240773daba2c038a325f5b3fc4163f61e0a7f4e92abd4f517c6",
+                         "git_blob": "0c6a40a880c4fa9d1b93d09474c923a3284f81e2", "since_commit": "bb65079744e63e6610ab24f188e88b27ac1965f9",
+                         "since": "2025-03-23"}
+      }
+    },
+    "sweph-v2.10.04": {
+      "status": "candidate",
+      "upstream_tag": "v2.10.04",
+      "upstream_commit": "06678c788c5e944fae05c808113d55b88ece3733",
+      "library_release": "2.10.04",
+      "jpl_de": 441,
+      "range_jd": [2378496.5, 2597651.3591467496],
+      "range_utc": ["1800-01-01T00:00Z", "2400-01-10T20:37Z"],
+      "retrieved": "2026-12-03",
+      "note": "Upstream re-release of 2026-11-21 (planets stored with finer resolution, asteroids from SB441-N16) and fixed-star file of 2026-11-27. Not used by default: published for library 2.10.04, while the binding used here is 2.10.03. Numerical comparison with the default set: docs/EPHEMERIS_FILES.md.",
+      "files": {
+        "sepl_18.se1": {"size": 864591, "sha256": "9f057b316b1890a7f9340d0bf92db96edbab4939dbcc54762b62f6a70a059eb0",
+                        "git_blob": "7a804636f93bd9d8bb78816eb07c68f87262e754", "since_commit": "bab4682a1822be3c107b0d671aeabd0f1d832dc6",
+                        "since": "2026-11-21", "created": "2026/11/21 13:52:42"},
+        "semo_18.se1": {"size": 1304771, "sha256": "1ca07bd67c24374d77226180c20a4f9996cba013697894810518e7eb582ca4f7",
+                        "git_blob": "5427d9f885fd6cb9489584ade37e52c6abb4d407", "since_commit": "cae9ecd4b201544d85e411aced17660932514d43",
+                        "since": "2026-05-29", "created": "2026/05/26"},
+        "seas_18.se1": {"size": 240041, "sha256": "911a60ed2d706049dab426c03ebc58978fbef20ffd22f9ad957daa2a721e7d89",
+                        "git_blob": "7c7283e878b8138054a17a90693fd277c5834559", "since_commit": "bab4682a1822be3c107b0d671aeabd0f1d832dc6",
+                        "since": "2026-11-21", "created": "2026/11/18 17:31:06"},
+        "sefstars.txt": {"size": 136787, "sha256": "a9e3fbc1ac121f36458e2829848b41913d5d13b90c2b8c905bfb3811cea55599",
+                         "git_blob": "6effcdee5786c390b6b6bbacd8bbd845b47f7eec", "since_commit": "a6036cfcb1d30aa2830faaf20bbee7d6b00ad676",
+                         "since": "2026-11-27"}
+      }
+    }
+  }
+}

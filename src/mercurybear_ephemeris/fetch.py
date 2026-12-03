@@ -1,53 +1,87 @@
 """Download the Swiss Ephemeris data files (planets, moon, main asteroids 1800-2400, fixed stars).
 
-    mercurybear-ephemeris-fetch [DEST]      # default: $SE_EPHE_PATH or ./ephe
+    mercurybear-ephemeris-fetch [DEST] [--set SET_ID]     # default: $SE_EPHE_PATH or ./ephe, the default set
+    mercurybear-ephemeris-fetch --list                     # trusted sets in ephemeris_files.json
 
-Files come from the Astrodienst repository on GitHub and are checked against known SHA-256 sums.
-They are never committed to this repository.
+Files come from the Astrodienst repository on GitHub at the fixed commit recorded for the set (never a moving
+branch) and are checked against the size, SHA-256 and git blob id in ephemeris_files.json. A file that does not
+match is deleted and the command fails; there is no option to accept an unknown checksum. They are never
+committed to this repository.
 """
 from __future__ import annotations
 
-import hashlib
+import argparse
 import os
 import sys
 import urllib.request
 
-BASE = "https://raw.githubusercontent.com/aloistr/swisseph/master/ephe/"
-FILES = {
-    "sepl_18.se1": "ca1393ceab3a44fbc895887cf789c68819ae6a1cbc9b22225872dbe4ccd99a66",
-    "semo_18.se1": "1ca07bd67c24374d77226180c20a4f9996cba013697894810518e7eb582ca4f7",
-    "seas_18.se1": "a2cd8fc33807c78ca9a700c91c2e042258b12fc4796519e00781440b5ad8b2e2",
-    "sefstars.txt": "18b0dcafbe5b7240773daba2c038a325f5b3fc4163f61e0a7f4e92abd4f517c6",
-}
+from . import files as _files
+
+_M = _files.manifest()
+DEFAULT_SET = _M["default_set"]
+_DEFAULT_BASE = _files.file_url(_M, DEFAULT_SET, "")
+#: download location of the default set (a fixed commit). A caller may point it elsewhere (a mirror); the files
+#: are still checked against the default set's size, SHA-256 and git blob id.
+BASE = _DEFAULT_BASE
+#: name -> SHA-256 of the default set (kept for callers of version 0.1.0)
+FILES = {name: v["sha256"] for name, v in _M["sets"][DEFAULT_SET]["files"].items()}
 
 
 def sha256(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 16), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    return _files.sha256(path)
 
 
-def fetch(dest: str) -> None:
+def _ok(path: str, want: dict) -> tuple[bool, str]:
+    size = os.path.getsize(path)
+    if size != want["size"]:
+        return False, f"size {size}, expected {want['size']}"
+    got = _files.sha256(path)
+    if got != want["sha256"]:
+        return False, f"sha256 {got}, expected {want['sha256']}"
+    blob = _files.git_blob(path)
+    if blob != want["git_blob"]:
+        return False, f"git blob {blob}, expected {want['git_blob']}"
+    return True, ""
+
+
+def fetch(dest: str, set_id: str | None = None) -> str:
+    """Download (or confirm) every file of a trusted set into `dest`; returns the set id. Raises SystemExit on mismatch."""
+    set_id = set_id or DEFAULT_SET
+    if set_id not in _M["sets"]:
+        raise SystemExit(f"unknown ephemeris file set '{set_id}'; known: {sorted(_M['sets'])}")
+    entry = _M["sets"][set_id]
+    base = BASE if (set_id == DEFAULT_SET and BASE != _DEFAULT_BASE) else None
     os.makedirs(dest, exist_ok=True)
-    for name, digest in FILES.items():
+    for name, want in entry["files"].items():
         path = os.path.join(dest, name)
-        if os.path.exists(path) and sha256(path) == digest:
-            print(f"ok       {name}")
+        if os.path.exists(path) and _ok(path, want)[0]:
+            print(f"ok       {name}  ({set_id})")
             continue
+        url = _files.file_url(_M, set_id, name, base)
         tmp = path + ".part"
-        urllib.request.urlretrieve(BASE + name, tmp)
-        got = sha256(tmp)
-        if got != digest:
+        urllib.request.urlretrieve(url, tmp)
+        good, why = _ok(tmp, want)
+        if not good:
             os.remove(tmp)
-            raise SystemExit(f"checksum mismatch for {name}: {got}")
+            raise SystemExit(f"checksum mismatch for {name} ({set_id}, {url}): {why}")
         os.replace(tmp, path)
-        print(f"fetched  {name}")
+        print(f"fetched  {name}  ({set_id}, upstream {entry['upstream_tag']} @ {entry['upstream_commit'][:12]})")
+    return set_id
 
 
-def main() -> None:
-    fetch(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("SE_EPHE_PATH") or os.path.join(os.getcwd(), "ephe"))
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="mercurybear-ephemeris-fetch",
+                                 description="Download and verify the Swiss Ephemeris data files of a trusted set.")
+    ap.add_argument("dest", nargs="?", default=os.environ.get("SE_EPHE_PATH") or os.path.join(os.getcwd(), "ephe"))
+    ap.add_argument("--set", dest="set_id", default=None, help=f"trusted file set (default {DEFAULT_SET})")
+    ap.add_argument("--list", action="store_true", help="list the trusted file sets and exit")
+    a = ap.parse_args(argv)
+    if a.list:
+        for sid, v in _M["sets"].items():
+            print(f"{sid:22s} {v['status']:10s} upstream {v['upstream_tag']} @ {v['upstream_commit'][:12]}  "
+                  f"retrieved {v['retrieved']}")
+        return
+    fetch(a.dest, a.set_id)
 
 
 if __name__ == "__main__":
