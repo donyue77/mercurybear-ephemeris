@@ -9,6 +9,37 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -e ".[test]"
+      # default trusted set from ephemeris_files.json: fixed upstream commit, size + SHA-256 + git blob id checked;
+      # any mismatch fails the build (there is no option to accept an unknown checksum)
       - run: mercurybear-ephemeris-fetch ephe
       - run: SE_EPHE_PATH=$PWD/ephe pytest -q
       - run: python scripts/content_check.py
+
+  candidate-files:
+    # The candidate set (upstream v2.10.04 files) is fetched with its own pinned checksums and compared numerically
+    # with the default set. Evidence for review only: the service keeps using the default set.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e .
+      - run: mercurybear-ephemeris-fetch ephe
+      - run: mercurybear-ephemeris-fetch ephe-candidate --set sweph-v2.10.04
+      - run: python scripts/ephe_compare.py ephe ephe-candidate --step 30 --out ephe_compare.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ephe-compare
+          path: ephe_compare.json
+
+  upstream-drift:
+    # Informational: do the files on the upstream branch still match a trusted set? Never changes the build result.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python scripts/upstream_check.py --ref master
